@@ -45,6 +45,39 @@ user profile on Windows. Remove the saved authorization with `yts auth logout`.
 The Google OAuth consent screen may need to be configured and your account added
 as a test user while the Google Cloud project is in testing mode.
 
+### Upload, update, and delete videos
+
+Uploads default to **private** so a new video is not published unexpectedly.
+Choose `--privacy unlisted` or `--privacy public` when you intend to change that:
+
+```shell
+yts videos upload --file "path/to/video.mp4" --title "Video title" \
+  --description "Video description" --tag tutorial --tag demo
+yts videos upload --file "path/to/video.mp4" --title "Public video" --privacy public
+```
+
+The default category is `22` (People & Blogs); set `--category-id` to another
+YouTube category ID if needed. Subscribers are notified by default; add
+`--no-notify-subscribers` to suppress the notification.
+
+Update only the metadata you specify; existing title, description, tags,
+category, and privacy settings are otherwise preserved:
+
+```shell
+yts videos update VIDEO_ID --title "Updated title"
+yts videos update VIDEO_ID --description "Updated description" --privacy unlisted
+yts videos update VIDEO_ID --tag tutorial --tag updated
+yts videos update VIDEO_ID --clear-tags
+```
+
+Deletion is permanent. The command asks you to type the exact video ID before
+deleting. For scripts, `--yes` explicitly skips that prompt:
+
+```shell
+yts videos delete VIDEO_ID
+yts videos delete VIDEO_ID --yes
+```
+
 ### Create a standalone app image
 
 Run this on the target operating system:

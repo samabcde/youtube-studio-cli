@@ -1,10 +1,14 @@
 package com.samabcde.youtubestudiocli;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.Callable;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
+import picocli.CommandLine.Parameters;
 
 @Command(
         name = "yts",
@@ -65,7 +69,8 @@ public class Main implements Runnable {
 
     @Command(name = "videos", description = "Manage videos.",
             mixinStandardHelpOptions = true,
-            subcommands = ListVideosCommand.class)
+            subcommands = {ListVideosCommand.class, UploadVideoCommand.class,
+                    UpdateVideoCommand.class, DeleteVideoCommand.class})
     static class VideosCommand implements Runnable {
         @Override
         public void run() {
@@ -118,6 +123,158 @@ public class Main implements Runnable {
                 cleaned.append(Character.isISOControl(character) ? ' ' : character);
             }
             return cleaned.toString();
+        }
+    }
+
+    @Command(name = "upload", description = "Upload a video file.",
+            mixinStandardHelpOptions = true)
+    static class UploadVideoCommand implements Callable<Integer> {
+        @Option(names = "--file", required = true, paramLabel = "<path>",
+                description = "Path to the video file.")
+        private Path file;
+
+        @Option(names = "--title", required = true, description = "Video title.")
+        private String title;
+
+        @Option(names = "--description", defaultValue = "",
+                description = "Video description.")
+        private String description;
+
+        @Option(names = "--category-id", defaultValue = "22",
+                description = "YouTube video category ID (default: 22).")
+        private String categoryId;
+
+        @Option(names = "--privacy", defaultValue = "private",
+                description = "Privacy: private, unlisted, or public (default: private).")
+        private String privacy;
+
+        @Option(names = "--tag", split = ",", description = "Video tag; repeat or comma-separate.")
+        private List<String> tags = new ArrayList<>();
+
+        @Option(names = "--no-notify-subscribers",
+                description = "Do not notify channel subscribers about the upload.")
+        private boolean noNotifySubscribers;
+
+        @Override
+        public Integer call() throws Exception {
+            validateVideoMetadata(title, categoryId, privacy);
+            if (!java.nio.file.Files.isRegularFile(file) || !java.nio.file.Files.isReadable(file)) {
+                throw new IllegalArgumentException("Video file does not exist or is not readable: " + file);
+            }
+            if (java.nio.file.Files.size(file) == 0) {
+                throw new IllegalArgumentException("Video file is empty: " + file);
+            }
+
+            var video = new YouTubeApi(requireCredentials()).uploadVideo(
+                    file, title, description, categoryId, privacy, tags, !noNotifySubscribers);
+            System.out.printf("Uploaded video %s: https://youtu.be/%s%n", video.title(), video.id());
+            return 0;
+        }
+    }
+
+    @Command(name = "update", description = "Update a video's metadata.",
+            mixinStandardHelpOptions = true)
+    static class UpdateVideoCommand implements Callable<Integer> {
+        @Parameters(index = "0", paramLabel = "<video-id>", description = "YouTube video ID.")
+        private String videoId;
+
+        @Option(names = "--title", description = "New video title.")
+        private String title;
+
+        @Option(names = "--description", description = "Replace the video description.")
+        private String description;
+
+        @Option(names = "--privacy",
+                description = "Set privacy: private, unlisted, or public.")
+        private String privacy;
+
+        @Option(names = "--tag", split = ",", description = "Replace tags; repeat or comma-separate.")
+        private List<String> tags;
+
+        @Option(names = "--clear-tags", description = "Remove all video tags.")
+        private boolean clearTags;
+
+        @Override
+        public Integer call() throws Exception {
+            if (videoId.isBlank()) {
+                throw new IllegalArgumentException("Video ID cannot be blank.");
+            }
+            if (title == null && description == null && privacy == null && tags == null && !clearTags) {
+                throw new IllegalArgumentException(
+                        "Specify at least one of --title, --description, --privacy, --tag, or --clear-tags.");
+            }
+            if (title != null && title.isBlank()) {
+                throw new IllegalArgumentException("--title cannot be blank.");
+            }
+            if (privacy != null) {
+                validatePrivacy(privacy);
+            }
+            if (clearTags && tags != null) {
+                throw new IllegalArgumentException("--clear-tags cannot be combined with --tag.");
+            }
+
+            var video = new YouTubeApi(requireCredentials()).updateVideo(
+                    videoId, title, description, tags, clearTags, privacy);
+            System.out.printf("Updated video %s: https://youtu.be/%s%n", video.title(), video.id());
+            return 0;
+        }
+    }
+
+    @Command(name = "delete", description = "Permanently delete a video.",
+            mixinStandardHelpOptions = true)
+    static class DeleteVideoCommand implements Callable<Integer> {
+        @Parameters(index = "0", paramLabel = "<video-id>", description = "YouTube video ID.")
+        private String videoId;
+
+        @Option(names = "--yes", description = "Skip the confirmation prompt.")
+        private boolean yes;
+
+        @Override
+        public Integer call() throws Exception {
+            if (videoId.isBlank()) {
+                throw new IllegalArgumentException("Video ID cannot be blank.");
+            }
+            if (!yes) {
+                java.io.Console console = System.console();
+                if (console == null) {
+                    throw new IllegalStateException(
+                            "Deletion requires an interactive console or explicit confirmation with --yes.");
+                }
+                String confirmation = console.readLine(
+                        "Permanently delete video %s? Type the video ID to confirm: ", videoId);
+                if (!videoId.equals(confirmation)) {
+                    throw new IllegalStateException("Video ID did not match; nothing was deleted.");
+                }
+            }
+
+            new YouTubeApi(requireCredentials()).deleteVideo(videoId);
+            System.out.printf("Deleted video %s.%n", videoId);
+            return 0;
+        }
+    }
+
+    private static com.google.auth.oauth2.UserCredentials requireCredentials() throws Exception {
+        var credentials = OAuthService.loadCredentials();
+        if (credentials == null) {
+            throw new IllegalStateException(
+                    "Not authorized. Run `yts auth login --client-secrets <path-to-desktop-client.json>` first.");
+        }
+        return credentials;
+    }
+
+    private static void validateVideoMetadata(String title, String categoryId, String privacy) {
+        if (title.isBlank()) {
+            throw new IllegalArgumentException("--title cannot be blank.");
+        }
+        if (!categoryId.matches("\\d+")) {
+            throw new IllegalArgumentException("--category-id must be a numeric YouTube category ID.");
+        }
+        validatePrivacy(privacy);
+    }
+
+    private static void validatePrivacy(String privacy) {
+        if (!List.of("private", "unlisted", "public").contains(privacy.toLowerCase(Locale.ROOT))) {
+            throw new IllegalArgumentException("--privacy must be private, unlisted, or public.");
         }
     }
 }
