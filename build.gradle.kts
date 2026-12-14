@@ -12,6 +12,8 @@ repositories {
 
 dependencies {
     implementation("info.picocli:picocli:4.7.7")
+    implementation("com.google.auth:google-auth-library-oauth2-http:1.46.0")
+    implementation("com.fasterxml.jackson.core:jackson-databind:2.20.1")
     testImplementation(platform("org.junit:junit-bom:6.0.0"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
@@ -24,7 +26,7 @@ java {
 }
 
 application {
-    applicationName = "youtube-studio"
+    applicationName = "yts"
     mainClass.set("com.samabcde.youtubestudiocli.Main")
 }
 
@@ -41,25 +43,31 @@ tasks.register<Exec>("jpackage") {
         languageVersion.set(JavaLanguageVersion.of(25))
     }
     val imageDirectory = layout.buildDirectory.dir("jpackage")
+    val appImageDirectory = imageDirectory.map { it.dir("yts") }
 
     doFirst {
+        delete(appImageDirectory)
         val javaBin = launcher.get().metadata.installationPath.dir("bin")
         val jpackageName = if (System.getProperty("os.name").startsWith("Windows")) {
             "jpackage.exe"
         } else {
             "jpackage"
         }
-        val inputDirectory = layout.buildDirectory.dir("install/youtube-studio/lib").get().asFile
+        val inputDirectory = layout.buildDirectory.dir("install/yts/lib").get().asFile
         val mainJar = tasks.jar.get().archiveFile.get().asFile.name
 
-        commandLine(
+        val jpackageArgs = mutableListOf(
             javaBin.file(jpackageName).asFile.absolutePath,
-            "--name", "youtube-studio",
+            "--name", "yts",
             "--input", inputDirectory.absolutePath,
             "--main-jar", mainJar,
             "--main-class", application.mainClass.get(),
             "--dest", imageDirectory.get().asFile.absolutePath,
             "--type", "app-image"
         )
+        if (System.getProperty("os.name").startsWith("Windows")) {
+            jpackageArgs.add("--win-console")
+        }
+        commandLine(*jpackageArgs.toTypedArray())
     }
 }
