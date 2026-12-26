@@ -80,7 +80,7 @@ public class Main implements Runnable {
 
     @Command(name = "videos", description = "Manage videos.",
             mixinStandardHelpOptions = true,
-            subcommands = {ListVideosCommand.class, UploadVideoCommand.class,
+            subcommands = {ListVideosCommand.class, GetVideoCommand.class, UploadVideoCommand.class,
                     UpdateVideoCommand.class, DeleteVideoCommand.class})
     static class VideosCommand implements Runnable {
         @Override
@@ -123,6 +123,90 @@ public class Main implements Runnable {
                         clean(video.title()));
             }
             return 0;
+        }
+    }
+
+    @Command(name = "get", description = "Get details for a video.",
+            mixinStandardHelpOptions = true)
+    static class GetVideoCommand implements Callable<Integer> {
+        static final String DEFAULT_PARTS =
+                "snippet,status,contentDetails,statistics,recordingDetails,paidProductPlacementDetails,localizations";
+
+        @Parameters(index = "0", paramLabel = "<video-id>", description = "YouTube video ID.")
+        private String videoId;
+
+        @Option(names = "--part", split = ",", defaultValue = DEFAULT_PARTS,
+                description = "Comma-separated video resource parts (default: ${DEFAULT-VALUE}).")
+        private List<String> parts;
+
+        @Option(names = "--json", description = "Print the raw API JSON response.")
+        private boolean json;
+
+        @Override
+        public Integer call() throws Exception {
+            if (videoId.isBlank()) {
+                throw new IllegalArgumentException("Video ID cannot be blank.");
+            }
+            List<String> normalizedParts = parts.stream()
+                    .map(String::trim)
+                    .filter(part -> !part.isEmpty())
+                    .toList();
+            if (normalizedParts.isEmpty()) {
+                throw new IllegalArgumentException("--part must include at least one non-blank part.");
+            }
+
+            JsonNode video = new YouTubeApi(requireCredentials()).getVideo(videoId, normalizedParts);
+            if (json) {
+                System.out.println(video.toPrettyString());
+            } else {
+                printVideo(video);
+            }
+            return 0;
+        }
+
+        private static void printVideo(JsonNode video) {
+            System.out.println("id: " + video.path("id").asText(""));
+            printSection("snippet", video.get("snippet"));
+            printSection("status", video.get("status"));
+            printSection("contentDetails", video.get("contentDetails"));
+            printSection("statistics", video.get("statistics"));
+            printSection("recordingDetails", video.get("recordingDetails"));
+            printSection("paidProductPlacementDetails", video.get("paidProductPlacementDetails"));
+            printSection("localizations", video.get("localizations"));
+            // Print any other requested parts (e.g. topicDetails, liveStreamingDetails)
+            var fields = video.fields();
+            List<String> handled = List.of("kind", "etag", "id", "snippet", "status", "contentDetails",
+                    "statistics", "recordingDetails", "paidProductPlacementDetails", "localizations");
+            while (fields.hasNext()) {
+                var entry = fields.next();
+                if (!handled.contains(entry.getKey())) {
+                    printSection(entry.getKey(), entry.getValue());
+                }
+            }
+        }
+
+        private static void printSection(String name, JsonNode section) {
+            if (section == null || section.isNull() || section.isMissingNode()) {
+                return;
+            }
+            System.out.println();
+            System.out.println("[" + name + "]");
+            var fields = section.fields();
+            while (fields.hasNext()) {
+                var entry = fields.next();
+                JsonNode value = entry.getValue();
+                if (value.isTextual()) {
+                    System.out.println("  " + entry.getKey() + ": " + value.asText());
+                } else if (value.isValueNode()) {
+                    System.out.println("  " + entry.getKey() + ": " + value);
+                } else if (value.isArray()) {
+                    List<String> items = new ArrayList<>();
+                    value.forEach(item -> items.add(item.isTextual() ? item.asText() : item.toString()));
+                    System.out.println("  " + entry.getKey() + ": " + String.join(", ", items));
+                } else {
+                    System.out.println("  " + entry.getKey() + ": " + value);
+                }
+            }
         }
     }
 

@@ -102,7 +102,7 @@ class YouTubeApiTest {
                     .uploadVideo(new YouTubeApi.VideoUploadOptions(
                             file, "Test upload", "description", "22", "en", null,
                             "private", null, false, null, null, null, null, null,
-                            false, null, java.util.List.of("test", "video"), false));
+                            false, null, java.util.List.of(" test ", "", "   ", "video "), false));
 
             assertEquals("uploaded-video", video.id());
             assertEquals("Test upload", video.title());
@@ -116,6 +116,8 @@ class YouTubeApiTest {
             assertEquals(false,
                     uploadMetadata.get().path("paidProductPlacementDetails").path("hasPaidProductPlacement").asBoolean());
             assertEquals(2, uploadMetadata.get().path("snippet").path("tags").size());
+            assertEquals("test", uploadMetadata.get().path("snippet").path("tags").get(0).asText());
+            assertEquals("video", uploadMetadata.get().path("snippet").path("tags").get(1).asText());
         } finally {
             Files.deleteIfExists(file);
             server.stop(0);
@@ -183,6 +185,32 @@ class YouTubeApiTest {
         try {
             new YouTubeApi(credentials(), apiBase(server)).deleteVideo("video id");
             assertEquals("id=video+id", query.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void getsVideoWithRequestedParts() throws Exception {
+        AtomicReference<String> query = new AtomicReference<>();
+        HttpServer server = server();
+        server.createContext("/youtube/v3/videos", exchange -> {
+            assertEquals("GET", exchange.getRequestMethod());
+            assertEquals("Bearer test-token", exchange.getRequestHeaders().getFirst("Authorization"));
+            query.set(exchange.getRequestURI().getRawQuery());
+            respond(exchange, """
+                    {"items":[{"id":"vid-1","snippet":{"title":"Hello"},"statistics":{"viewCount":"42"}}]}
+                    """);
+        });
+        server.start();
+        try {
+            JsonNode video = new YouTubeApi(credentials(), apiBase(server))
+                    .getVideo("vid-1", java.util.List.of("snippet", "statistics"));
+
+            assertEquals("part=snippet%2Cstatistics&id=vid-1", query.get());
+            assertEquals("vid-1", video.path("id").asText());
+            assertEquals("Hello", video.path("snippet").path("title").asText());
+            assertEquals("42", video.path("statistics").path("viewCount").asText());
         } finally {
             server.stop(0);
         }

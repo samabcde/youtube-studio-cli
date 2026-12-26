@@ -84,6 +84,19 @@ final class YouTubeApi {
         return videos;
     }
 
+    JsonNode getVideo(String videoId, List<String> parts) throws IOException, InterruptedException {
+        if (parts.isEmpty()) {
+            throw new IllegalArgumentException("At least one part must be specified.");
+        }
+        JsonNode response = get(apiBase + "/videos?part=" + encode(String.join(",", parts))
+                + "&id=" + encode(videoId));
+        JsonNode video = response.path("items").path(0);
+        if (video.isMissingNode()) {
+            throw new IOException("Video not found or not accessible: " + videoId);
+        }
+        return video;
+    }
+
     List<Playlist> listMyPlaylists(int limit) throws IOException, InterruptedException {
         List<Playlist> playlists = new ArrayList<>();
         String pageToken = null;
@@ -118,9 +131,10 @@ final class YouTubeApi {
         if (options.defaultAudioLanguage() != null) {
             snippet.put("defaultAudioLanguage", options.defaultAudioLanguage());
         }
-        if (!options.tags().isEmpty()) {
+        List<String> normalizedTags = normalizeTags(options.tags());
+        if (!normalizedTags.isEmpty()) {
             ArrayNode tagArray = snippet.putArray("tags");
-            options.tags().forEach(tagArray::add);
+            normalizedTags.forEach(tagArray::add);
         }
 
         ObjectNode status = JSON.createObjectNode()
@@ -231,7 +245,7 @@ final class YouTubeApi {
             JsonNode currentTags = currentSnippet.path("tags");
             if (options.tags() != null) {
                 ArrayNode tagArray = snippet.putArray("tags");
-                options.tags().forEach(tagArray::add);
+                normalizeTags(options.tags()).forEach(tagArray::add);
             } else if (options.clearTags()) {
                 snippet.putArray("tags");
             } else if (currentTags.isArray()) {
@@ -454,6 +468,14 @@ final class YouTubeApi {
             throw new IllegalArgumentException("--localizations file must contain a JSON object.");
         }
         return node;
+    }
+
+    private static List<String> normalizeTags(List<String> tags) {
+        return tags.stream()
+                .filter(tag -> tag != null)
+                .map(String::trim)
+                .filter(tag -> !tag.isEmpty())
+                .toList();
     }
 
     private static void putIfNotNull(ObjectNode target, String field, String value) {

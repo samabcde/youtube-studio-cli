@@ -53,6 +53,9 @@ units). You do not need to publish or verify the app for personal use.
    ```shell
    yts videos list
    yts videos list --limit 50
+   yts videos get VIDEO_ID
+   yts videos get VIDEO_ID --part snippet,status,statistics
+   yts videos get VIDEO_ID --part snippet,statistics --json
    yts playlists list
    ```
 
