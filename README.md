@@ -56,18 +56,64 @@ yts videos upload --file "path/to/video.mp4" --title "Video title" \
 yts videos upload --file "path/to/video.mp4" --title "Public video" --privacy public
 ```
 
-The default category is `22` (People & Blogs); set `--category-id` to another
-YouTube category ID if needed. Subscribers are notified by default; add
-`--no-notify-subscribers` to suppress the notification.
+The default category is `22` (People & Blogs), `--default-language` defaults
+to `en`, `--self-declared-made-for-kids` defaults to `false`, and
+`--has-paid-product-placement` defaults to `false`. Subscribers are notified by
+default; add `--no-notify-subscribers` to suppress the notification.
+
+Additional optional fields (kebab-case matching YouTube Data API v3 names) are
+omitted on upload unless specified, and preserved on update unless specified:
+
+- Snippet: `--category-id`, `--default-language`, `--default-audio-language`,
+  `--description-file <path>`
+- Status: `--publish-at <iso-8601>` (requires `--privacy private`),
+  `--self-declared-made-for-kids[=true|false]`,
+  `--contains-synthetic-media[=true|false]`,
+  `--license youtube|creativeCommon`,
+  `--embeddable[=true|false]`,
+  `--public-stats-viewable[=true|false]`
+- Other parts: `--recording-date <iso-8601>`,
+  `--has-paid-product-placement[=true|false]`,
+  `--localizations <json-file>`
+- Attachments (separate API calls): `--thumbnail <path>`,
+  `--playlist-id <id>` (repeatable or comma-separated),
+  `--caption <path>` (with `--caption-language` and `--caption-name`)
+
+List your playlists to find playlist IDs for `--playlist-id`:
+
+```shell
+yts playlists list
+yts playlists list --limit 50
+```
+
+#### Chapters template for `--description-file`
+
+YouTube automatically creates chapters when the first timestamp is `00:00`,
+there are at least 3 timestamps in ascending order, and each chapter is at least
+10 seconds long:
+
+```text
+Short summary of what this video is about.
+
+Chapters:
+00:00 Intro
+00:45 Topic 1
+03:20 Topic 2
+07:10 Wrap-up
+
+Links:
+- Resource: https://example.com
+```
 
 Update only the metadata you specify; existing title, description, tags,
 category, and privacy settings are otherwise preserved:
 
 ```shell
 yts videos update VIDEO_ID --title "Updated title"
-yts videos update VIDEO_ID --description "Updated description" --privacy unlisted
+yts videos update VIDEO_ID --description-file description.txt --thumbnail thumb.png
 yts videos update VIDEO_ID --tag tutorial --tag updated
 yts videos update VIDEO_ID --clear-tags
+yts videos update VIDEO_ID --playlist-id PLAYLIST_ID
 ```
 
 Deletion is permanent. The command asks you to type the exact video ID before

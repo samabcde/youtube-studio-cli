@@ -1,5 +1,9 @@
 package com.samabcde.youtubestudiocli;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -15,7 +19,7 @@ import picocli.CommandLine.Parameters;
         description = "Manage your YouTube Studio content.",
         mixinStandardHelpOptions = true,
         version = "yts 1.0.0",
-        subcommands = {Main.AuthCommand.class, Main.VideosCommand.class})
+        subcommands = {Main.AuthCommand.class, Main.VideosCommand.class, Main.PlaylistsCommand.class})
 public class Main implements Runnable {
     public static void main(String[] args) {
         CommandLine commandLine = new CommandLine(new Main());
@@ -113,16 +117,43 @@ public class Main implements Runnable {
             }
             return 0;
         }
+    }
 
-        private static String clean(String value) {
-            if (value == null) {
-                return "";
+    @Command(name = "playlists", description = "Manage playlists.",
+            mixinStandardHelpOptions = true,
+            subcommands = {ListPlaylistsCommand.class})
+    static class PlaylistsCommand implements Runnable {
+        @Override
+        public void run() {
+            CommandLine.usage(this, System.out);
+        }
+    }
+
+    @Command(name = "list", description = "List playlists on your channel.",
+            mixinStandardHelpOptions = true)
+    static class ListPlaylistsCommand implements Callable<Integer> {
+        @Option(names = {"-n", "--limit"}, defaultValue = "20",
+                description = "Maximum number of playlists to list (1-500).")
+        private int limit;
+
+        @Override
+        public Integer call() throws Exception {
+            if (limit < 1 || limit > 500) {
+                throw new IllegalArgumentException("--limit must be between 1 and 500.");
             }
-            StringBuilder cleaned = new StringBuilder(value.length());
-            for (char character : value.toCharArray()) {
-                cleaned.append(Character.isISOControl(character) ? ' ' : character);
+            var playlists = new YouTubeApi(requireCredentials()).listMyPlaylists(limit);
+            if (playlists.isEmpty()) {
+                System.out.println("No playlists found.");
+                return 0;
             }
-            return cleaned.toString();
+            System.out.println("PLAYLIST_ID\tITEMS\tTITLE");
+            for (YouTubeApi.Playlist playlist : playlists) {
+                System.out.printf("%s\t%d\t%s%n",
+                        clean(playlist.id()),
+                        playlist.itemCount(),
+                        clean(playlist.title()));
+            }
+            return 0;
         }
     }
 
@@ -136,17 +167,64 @@ public class Main implements Runnable {
         @Option(names = "--title", required = true, description = "Video title.")
         private String title;
 
-        @Option(names = "--description", defaultValue = "",
-                description = "Video description.")
+        @Option(names = "--description", description = "Video description.")
         private String description;
+
+        @Option(names = "--description-file", paramLabel = "<path>",
+                description = "Read the video description from a UTF-8 text file.")
+        private Path descriptionFile;
 
         @Option(names = "--category-id", defaultValue = "22",
                 description = "YouTube video category ID (default: 22).")
         private String categoryId;
 
+        @Option(names = "--default-language", defaultValue = "en",
+                description = "Default language for video metadata (default: en).")
+        private String defaultLanguage;
+
+        @Option(names = "--default-audio-language",
+                description = "Default language spoken in the video.")
+        private String defaultAudioLanguage;
+
         @Option(names = "--privacy", defaultValue = "private",
                 description = "Privacy: private, unlisted, or public (default: private).")
         private String privacy;
+
+        @Option(names = "--publish-at",
+                description = "Scheduled publish time in ISO 8601 format (requires --privacy private).")
+        private String publishAt;
+
+        @Option(names = "--self-declared-made-for-kids", defaultValue = "false", arity = "0..1",
+                description = "Whether the video is made for kids (default: false).")
+        private Boolean selfDeclaredMadeForKids;
+
+        @Option(names = "--contains-synthetic-media", arity = "0..1",
+                description = "Whether the video contains altered or synthetic media.")
+        private Boolean containsSyntheticMedia;
+
+        @Option(names = "--license",
+                description = "Video license: youtube or creativeCommon.")
+        private String license;
+
+        @Option(names = "--embeddable", arity = "0..1",
+                description = "Whether the video can be embedded on another website.")
+        private Boolean embeddable;
+
+        @Option(names = "--public-stats-viewable", arity = "0..1",
+                description = "Whether extended video statistics are publicly viewable.")
+        private Boolean publicStatsViewable;
+
+        @Option(names = "--recording-date",
+                description = "Date and time when the video was recorded (ISO 8601).")
+        private String recordingDate;
+
+        @Option(names = "--has-paid-product-placement", defaultValue = "false", arity = "0..1",
+                description = "Whether the video includes paid product placement (default: false).")
+        private Boolean hasPaidProductPlacement;
+
+        @Option(names = "--localizations", paramLabel = "<path>",
+                description = "Path to a JSON file mapping language codes to localized title/description.")
+        private Path localizationsFile;
 
         @Option(names = "--tag", split = ",", description = "Video tag; repeat or comma-separate.")
         private List<String> tags = new ArrayList<>();
@@ -155,19 +233,60 @@ public class Main implements Runnable {
                 description = "Do not notify channel subscribers about the upload.")
         private boolean noNotifySubscribers;
 
+        @Option(names = "--thumbnail", paramLabel = "<path>",
+                description = "Path to a custom thumbnail image (JPEG or PNG).")
+        private Path thumbnail;
+
+        @Option(names = "--playlist-id", split = ",",
+                description = "Add the uploaded video to a playlist ID; repeat or comma-separate.")
+        private List<String> playlistIds = new ArrayList<>();
+
+        @Option(names = "--caption", paramLabel = "<path>",
+                description = "Path to a caption/subtitle file to upload.")
+        private Path caption;
+
+        @Option(names = "--caption-language",
+                description = "Language code for --caption (default: --default-language).")
+        private String captionLanguage;
+
+        @Option(names = "--caption-name", defaultValue = "",
+                description = "Track name for --caption.")
+        private String captionName;
+
         @Override
         public Integer call() throws Exception {
             validateVideoMetadata(title, categoryId, privacy);
-            if (!java.nio.file.Files.isRegularFile(file) || !java.nio.file.Files.isReadable(file)) {
-                throw new IllegalArgumentException("Video file does not exist or is not readable: " + file);
-            }
-            if (java.nio.file.Files.size(file) == 0) {
-                throw new IllegalArgumentException("Video file is empty: " + file);
-            }
+            validateOptionalFields(license, publishAt, privacy);
+            validateReadableNonEmptyFile(file, "Video");
+            String resolvedDescription = resolveDescription(description, descriptionFile, "");
+            JsonNode localizations = localizationsFile == null
+                    ? null : YouTubeApi.readLocalizationsFile(localizationsFile);
+            validateAttachments(thumbnail, caption);
 
-            var video = new YouTubeApi(requireCredentials()).uploadVideo(
-                    file, title, description, categoryId, privacy, tags, !noNotifySubscribers);
+            var api = new YouTubeApi(requireCredentials());
+            var video = api.uploadVideo(new YouTubeApi.VideoUploadOptions(
+                    file,
+                    title,
+                    resolvedDescription,
+                    categoryId,
+                    defaultLanguage,
+                    defaultAudioLanguage,
+                    privacy,
+                    publishAt,
+                    selfDeclaredMadeForKids,
+                    containsSyntheticMedia,
+                    license,
+                    embeddable,
+                    publicStatsViewable,
+                    recordingDate,
+                    hasPaidProductPlacement,
+                    localizations,
+                    tags,
+                    !noNotifySubscribers));
             System.out.printf("Uploaded video %s: https://youtu.be/%s%n", video.title(), video.id());
+
+            applyAttachments(api, video.id(), thumbnail, playlistIds, caption,
+                    captionLanguage == null ? defaultLanguage : captionLanguage, captionName);
             return 0;
         }
     }
@@ -184,9 +303,60 @@ public class Main implements Runnable {
         @Option(names = "--description", description = "Replace the video description.")
         private String description;
 
+        @Option(names = "--description-file", paramLabel = "<path>",
+                description = "Replace the video description from a UTF-8 text file.")
+        private Path descriptionFile;
+
+        @Option(names = "--category-id", description = "YouTube video category ID.")
+        private String categoryId;
+
+        @Option(names = "--default-language",
+                description = "Default language for video metadata.")
+        private String defaultLanguage;
+
+        @Option(names = "--default-audio-language",
+                description = "Default language spoken in the video.")
+        private String defaultAudioLanguage;
+
         @Option(names = "--privacy",
                 description = "Set privacy: private, unlisted, or public.")
         private String privacy;
+
+        @Option(names = "--publish-at",
+                description = "Scheduled publish time in ISO 8601 format (requires private privacy).")
+        private String publishAt;
+
+        @Option(names = "--self-declared-made-for-kids", arity = "0..1",
+                description = "Whether the video is made for kids.")
+        private Boolean selfDeclaredMadeForKids;
+
+        @Option(names = "--contains-synthetic-media", arity = "0..1",
+                description = "Whether the video contains altered or synthetic media.")
+        private Boolean containsSyntheticMedia;
+
+        @Option(names = "--license",
+                description = "Video license: youtube or creativeCommon.")
+        private String license;
+
+        @Option(names = "--embeddable", arity = "0..1",
+                description = "Whether the video can be embedded on another website.")
+        private Boolean embeddable;
+
+        @Option(names = "--public-stats-viewable", arity = "0..1",
+                description = "Whether extended video statistics are publicly viewable.")
+        private Boolean publicStatsViewable;
+
+        @Option(names = "--recording-date",
+                description = "Date and time when the video was recorded (ISO 8601).")
+        private String recordingDate;
+
+        @Option(names = "--has-paid-product-placement", arity = "0..1",
+                description = "Whether the video includes paid product placement.")
+        private Boolean hasPaidProductPlacement;
+
+        @Option(names = "--localizations", paramLabel = "<path>",
+                description = "Path to a JSON file mapping language codes to localized title/description.")
+        private Path localizationsFile;
 
         @Option(names = "--tag", split = ",", description = "Replace tags; repeat or comma-separate.")
         private List<String> tags;
@@ -194,28 +364,79 @@ public class Main implements Runnable {
         @Option(names = "--clear-tags", description = "Remove all video tags.")
         private boolean clearTags;
 
+        @Option(names = "--thumbnail", paramLabel = "<path>",
+                description = "Path to a custom thumbnail image (JPEG or PNG).")
+        private Path thumbnail;
+
+        @Option(names = "--playlist-id", split = ",",
+                description = "Add the video to a playlist ID; repeat or comma-separate.")
+        private List<String> playlistIds = new ArrayList<>();
+
+        @Option(names = "--caption", paramLabel = "<path>",
+                description = "Path to a caption/subtitle file to upload.")
+        private Path caption;
+
+        @Option(names = "--caption-language", defaultValue = "en",
+                description = "Language code for --caption (default: en).")
+        private String captionLanguage;
+
+        @Option(names = "--caption-name", defaultValue = "",
+                description = "Track name for --caption.")
+        private String captionName;
+
         @Override
         public Integer call() throws Exception {
             if (videoId.isBlank()) {
                 throw new IllegalArgumentException("Video ID cannot be blank.");
             }
-            if (title == null && description == null && privacy == null && tags == null && !clearTags) {
-                throw new IllegalArgumentException(
-                        "Specify at least one of --title, --description, --privacy, --tag, or --clear-tags.");
-            }
             if (title != null && title.isBlank()) {
                 throw new IllegalArgumentException("--title cannot be blank.");
+            }
+            if (categoryId != null && !categoryId.matches("\\d+")) {
+                throw new IllegalArgumentException("--category-id must be a numeric YouTube category ID.");
             }
             if (privacy != null) {
                 validatePrivacy(privacy);
             }
+            validateOptionalFields(license, publishAt, privacy);
             if (clearTags && tags != null) {
                 throw new IllegalArgumentException("--clear-tags cannot be combined with --tag.");
             }
 
-            var video = new YouTubeApi(requireCredentials()).updateVideo(
-                    videoId, title, description, tags, clearTags, privacy);
-            System.out.printf("Updated video %s: https://youtu.be/%s%n", video.title(), video.id());
+            String resolvedDescription = resolveDescription(description, descriptionFile, null);
+            JsonNode localizations = localizationsFile == null
+                    ? null : YouTubeApi.readLocalizationsFile(localizationsFile);
+            validateAttachments(thumbnail, caption);
+
+            var updateOptions = new YouTubeApi.VideoUpdateOptions(
+                    title,
+                    resolvedDescription,
+                    categoryId,
+                    defaultLanguage,
+                    defaultAudioLanguage,
+                    tags,
+                    clearTags,
+                    privacy,
+                    publishAt,
+                    selfDeclaredMadeForKids,
+                    containsSyntheticMedia,
+                    license,
+                    embeddable,
+                    publicStatsViewable,
+                    recordingDate,
+                    hasPaidProductPlacement,
+                    localizations);
+            boolean hasAttachments = thumbnail != null || !playlistIds.isEmpty() || caption != null;
+            if (!updateOptions.hasVideoResourceUpdates() && !hasAttachments) {
+                throw new IllegalArgumentException("Specify at least one field or attachment option to update.");
+            }
+
+            var api = new YouTubeApi(requireCredentials());
+            if (updateOptions.hasVideoResourceUpdates()) {
+                var video = api.updateVideo(videoId, updateOptions);
+                System.out.printf("Updated video %s: https://youtu.be/%s%n", video.title(), video.id());
+            }
+            applyAttachments(api, videoId, thumbnail, playlistIds, caption, captionLanguage, captionName);
             return 0;
         }
     }
@@ -276,5 +497,82 @@ public class Main implements Runnable {
         if (!List.of("private", "unlisted", "public").contains(privacy.toLowerCase(Locale.ROOT))) {
             throw new IllegalArgumentException("--privacy must be private, unlisted, or public.");
         }
+    }
+
+    private static void validateOptionalFields(String license, String publishAt, String privacy) {
+        if (license != null && !List.of("youtube", "creativeCommon").contains(license)) {
+            throw new IllegalArgumentException("--license must be youtube or creativeCommon.");
+        }
+        if (publishAt != null && privacy != null && !"private".equalsIgnoreCase(privacy)) {
+            throw new IllegalArgumentException("--publish-at requires --privacy private.");
+        }
+    }
+
+    private static void validateReadableNonEmptyFile(Path file, String label) throws IOException {
+        if (!Files.isRegularFile(file) || !Files.isReadable(file)) {
+            throw new IllegalArgumentException(label + " file does not exist or is not readable: " + file);
+        }
+        if (Files.size(file) == 0) {
+            throw new IllegalArgumentException(label + " file is empty: " + file);
+        }
+    }
+
+    private static void validateAttachments(Path thumbnail, Path caption) throws IOException {
+        if (thumbnail != null) {
+            validateReadableNonEmptyFile(thumbnail, "Thumbnail");
+        }
+        if (caption != null) {
+            validateReadableNonEmptyFile(caption, "Caption");
+        }
+    }
+
+    private static String resolveDescription(String description, Path descriptionFile, String defaultValue)
+            throws IOException {
+        if (description != null && descriptionFile != null) {
+            throw new IllegalArgumentException("--description cannot be combined with --description-file.");
+        }
+        if (descriptionFile != null) {
+            if (!Files.isRegularFile(descriptionFile) || !Files.isReadable(descriptionFile)) {
+                throw new IllegalArgumentException(
+                        "Description file does not exist or is not readable: " + descriptionFile);
+            }
+            return Files.readString(descriptionFile, StandardCharsets.UTF_8);
+        }
+        return description == null ? defaultValue : description;
+    }
+
+    private static void applyAttachments(
+            YouTubeApi api,
+            String videoId,
+            Path thumbnail,
+            List<String> playlistIds,
+            Path caption,
+            String captionLanguage,
+            String captionName) throws IOException, InterruptedException {
+        if (thumbnail != null) {
+            api.setThumbnail(videoId, thumbnail);
+            System.out.printf("Set thumbnail for %s.%n", videoId);
+        }
+        for (String playlistId : playlistIds) {
+            if (!playlistId.isBlank()) {
+                api.addVideoToPlaylist(playlistId.trim(), videoId);
+                System.out.printf("Added %s to playlist %s.%n", videoId, playlistId.trim());
+            }
+        }
+        if (caption != null) {
+            api.uploadCaption(videoId, caption, captionLanguage, captionName);
+            System.out.printf("Uploaded caption (%s) for %s.%n", captionLanguage, videoId);
+        }
+    }
+
+    private static String clean(String value) {
+        if (value == null) {
+            return "";
+        }
+        StringBuilder cleaned = new StringBuilder(value.length());
+        for (char character : value.toCharArray()) {
+            cleaned.append(Character.isISOControl(character) ? ' ' : character);
+        }
+        return cleaned.toString();
     }
 }

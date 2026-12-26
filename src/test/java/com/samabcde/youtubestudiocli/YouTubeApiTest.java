@@ -99,14 +99,22 @@ class YouTubeApiTest {
             URI apiBase = apiBase(server);
 
             var video = new YouTubeApi(credentials(), apiBase)
-                    .uploadVideo(file, "Test upload", "description", "22", "private",
-                            java.util.List.of("test", "video"), false);
+                    .uploadVideo(new YouTubeApi.VideoUploadOptions(
+                            file, "Test upload", "description", "22", "en", null,
+                            "private", null, false, null, null, null, null, null,
+                            false, null, java.util.List.of("test", "video"), false));
 
             assertEquals("uploaded-video", video.id());
             assertEquals("Test upload", video.title());
             assertEquals("video bytes", uploadBytes.get());
             assertEquals("description",
                     uploadMetadata.get().path("snippet").path("description").asText());
+            assertEquals("en",
+                    uploadMetadata.get().path("snippet").path("defaultLanguage").asText());
+            assertEquals(false,
+                    uploadMetadata.get().path("status").path("selfDeclaredMadeForKids").asBoolean());
+            assertEquals(false,
+                    uploadMetadata.get().path("paidProductPlacementDetails").path("hasPaidProductPlacement").asBoolean());
             assertEquals(2, uploadMetadata.get().path("snippet").path("tags").size());
         } finally {
             Files.deleteIfExists(file);
@@ -140,7 +148,9 @@ class YouTubeApiTest {
         server.start();
         try {
             var video = new YouTubeApi(credentials(), apiBase(server))
-                    .updateVideo("video-id", "New title", null, null, false, "unlisted");
+                    .updateVideo("video-id", new YouTubeApi.VideoUpdateOptions(
+                            "New title", null, null, null, null, null, false, "unlisted",
+                            null, null, null, null, null, null, null, null, null));
 
             assertEquals("New title", video.title());
             JsonNode snippet = updateBody.get().path("snippet");
@@ -174,6 +184,153 @@ class YouTubeApiTest {
             new YouTubeApi(credentials(), apiBase(server)).deleteVideo("video id");
             assertEquals("id=video+id", query.get());
         } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void listsPlaylistsAcrossPagesAndHonorsLimit() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = server();
+        server.createContext("/youtube/v3/playlists", exchange -> {
+            int n = requests.incrementAndGet();
+            if (n == 1) {
+                respond(exchange, """
+                        {"items":[{"id":"pl-1","snippet":{"title":"Tutorials"},
+                        "contentDetails":{"itemCount":5}}],
+                        "nextPageToken":"page2"}
+                        """);
+            } else {
+                respond(exchange, """
+                        {"items":[{"id":"pl-2","snippet":{"title":"Demos"},
+                        "contentDetails":{"itemCount":2}},
+                        {"id":"pl-3","snippet":{"title":"Ignored"},
+                        "contentDetails":{"itemCount":1}}]}
+                        """);
+            }
+        });
+        server.start();
+        try {
+            var playlists = new YouTubeApi(credentials(), apiBase(server)).listMyPlaylists(2);
+            assertEquals(2, playlists.size());
+            assertEquals("pl-1", playlists.get(0).id());
+            assertEquals(5, playlists.get(0).itemCount());
+            assertEquals("Tutorials", playlists.get(0).title());
+            assertEquals("pl-2", playlists.get(1).id());
+            assertEquals(2, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void uploadIncludesOptionalMetadataPartsWhenSpecified() throws Exception {
+        AtomicReference<String> query = new AtomicReference<>();
+        AtomicReference<JsonNode> uploadMetadata = new AtomicReference<>();
+        HttpServer server = server();
+        server.createContext("/upload/youtube/v3/videos", exchange -> {
+            query.set(exchange.getRequestURI().getRawQuery());
+            uploadMetadata.set(JSON.readTree(exchange.getRequestBody()));
+            exchange.getResponseHeaders().set("Location",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/upload/session");
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.createContext("/upload/session", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            respond(exchange, """
+                    {"id":"uploaded-video","snippet":{"title":"Rich upload"}}
+                    """);
+        });
+        server.start();
+        Path file = Files.createTempFile("yts-rich-upload", ".bin");
+        try {
+            Files.writeString(file, "video bytes");
+            JsonNode localizations = JSON.readTree("""
+                    {"es":{"title":"Titulo","description":"Descripcion"}}
+                    """);
+            new YouTubeApi(credentials(), apiBase(server)).uploadVideo(
+                    new YouTubeApi.VideoUploadOptions(
+                            file, "Rich upload", "desc", "28", "en", "en-US",
+                            "private", "2027-01-01T12:00:00Z", true, true,
+                            "creativeCommon", false, false, "2026-12-01T00:00:00Z",
+                            true, localizations, java.util.List.of("a"), true));
+
+            assertTrue(query.get().contains(
+                    "part=snippet,status,recordingDetails,paidProductPlacementDetails,localizations"));
+            JsonNode meta = uploadMetadata.get();
+            assertEquals("en-US", meta.path("snippet").path("defaultAudioLanguage").asText());
+            assertEquals("2027-01-01T12:00:00Z", meta.path("status").path("publishAt").asText());
+            assertTrue(meta.path("status").path("selfDeclaredMadeForKids").asBoolean());
+            assertTrue(meta.path("status").path("containsSyntheticMedia").asBoolean());
+            assertEquals("creativeCommon", meta.path("status").path("license").asText());
+            assertEquals(false, meta.path("status").path("embeddable").asBoolean());
+            assertEquals(false, meta.path("status").path("publicStatsViewable").asBoolean());
+            assertEquals("2026-12-01T00:00:00Z", meta.path("recordingDetails").path("recordingDate").asText());
+            assertTrue(meta.path("paidProductPlacementDetails").path("hasPaidProductPlacement").asBoolean());
+            assertEquals("Titulo", meta.path("localizations").path("es").path("title").asText());
+        } finally {
+            Files.deleteIfExists(file);
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void setsThumbnailAddsToPlaylistAndUploadsCaption() throws Exception {
+        AtomicReference<String> thumbnailQuery = new AtomicReference<>();
+        AtomicReference<byte[]> thumbnailBytes = new AtomicReference<>();
+        AtomicReference<JsonNode> playlistBody = new AtomicReference<>();
+        AtomicReference<JsonNode> captionMeta = new AtomicReference<>();
+        AtomicReference<String> captionBytes = new AtomicReference<>();
+
+        HttpServer server = server();
+        server.createContext("/upload/youtube/v3/thumbnails/set", exchange -> {
+            assertEquals("POST", exchange.getRequestMethod());
+            thumbnailQuery.set(exchange.getRequestURI().getRawQuery());
+            thumbnailBytes.set(exchange.getRequestBody().readAllBytes());
+            respond(exchange, "{\"items\":[]}");
+        });
+        server.createContext("/youtube/v3/playlistItems", exchange -> {
+            assertEquals("POST", exchange.getRequestMethod());
+            playlistBody.set(JSON.readTree(exchange.getRequestBody()));
+            respond(exchange, "{\"id\":\"pi-1\"}");
+        });
+        server.createContext("/upload/youtube/v3/captions", exchange -> {
+            captionMeta.set(JSON.readTree(exchange.getRequestBody()));
+            exchange.getResponseHeaders().set("Location",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/upload/caption-session");
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.createContext("/upload/caption-session", exchange -> {
+            captionBytes.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            respond(exchange, "{\"id\":\"cap-1\"}");
+        });
+        server.start();
+
+        Path thumb = Files.createTempFile("yts-thumb", ".png");
+        Path caption = Files.createTempFile("yts-caption", ".srt");
+        try {
+            Files.writeString(thumb, "png-data");
+            Files.writeString(caption, "1\n00:00:00,000 --> 00:00:02,000\nHello\n");
+
+            var api = new YouTubeApi(credentials(), apiBase(server));
+            api.setThumbnail("vid-1", thumb);
+            api.addVideoToPlaylist("pl-1", "vid-1");
+            api.uploadCaption("vid-1", caption, "en", "English");
+
+            assertEquals("videoId=vid-1", thumbnailQuery.get());
+            assertEquals("png-data", new String(thumbnailBytes.get(), StandardCharsets.UTF_8));
+            assertEquals("pl-1", playlistBody.get().path("snippet").path("playlistId").asText());
+            assertEquals("vid-1", playlistBody.get().path("snippet").path("resourceId").path("videoId").asText());
+            assertEquals("youtube#video", playlistBody.get().path("snippet").path("resourceId").path("kind").asText());
+            assertEquals("vid-1", captionMeta.get().path("snippet").path("videoId").asText());
+            assertEquals("en", captionMeta.get().path("snippet").path("language").asText());
+            assertEquals("English", captionMeta.get().path("snippet").path("name").asText());
+            assertTrue(captionBytes.get().contains("Hello"));
+        } finally {
+            Files.deleteIfExists(thumb);
+            Files.deleteIfExists(caption);
             server.stop(0);
         }
     }

@@ -84,34 +84,255 @@ final class YouTubeApi {
         return videos;
     }
 
-    Video uploadVideo(
-            Path file,
-            String title,
-            String description,
-            String categoryId,
-            String privacy,
-            List<String> tags,
-            boolean notifySubscribers) throws IOException, InterruptedException {
+    List<Playlist> listMyPlaylists(int limit) throws IOException, InterruptedException {
+        List<Playlist> playlists = new ArrayList<>();
+        String pageToken = null;
+        do {
+            int pageSize = Math.min(50, limit - playlists.size());
+            String url = apiBase + "/playlists?part=snippet,contentDetails&mine=true&maxResults="
+                    + pageSize + optionalPageToken(pageToken);
+            JsonNode response = get(url);
+            for (JsonNode item : response.path("items")) {
+                String id = item.path("id").asText("");
+                if (!id.isBlank()) {
+                    playlists.add(new Playlist(
+                            id,
+                            item.path("contentDetails").path("itemCount").asInt(0),
+                            item.path("snippet").path("title").asText("")));
+                    if (playlists.size() >= limit) {
+                        return playlists;
+                    }
+                }
+            }
+            pageToken = response.path("nextPageToken").asText(null);
+        } while (pageToken != null);
+        return playlists;
+    }
+
+    Video uploadVideo(VideoUploadOptions options) throws IOException, InterruptedException {
         ObjectNode snippet = JSON.createObjectNode()
-                .put("title", title)
-                .put("description", description)
-                .put("categoryId", categoryId);
-        if (!tags.isEmpty()) {
-            ArrayNode tagArray = snippet.putArray("tags");
-            tags.forEach(tagArray::add);
+                .put("title", options.title())
+                .put("description", options.description())
+                .put("categoryId", options.categoryId())
+                .put("defaultLanguage", options.defaultLanguage());
+        if (options.defaultAudioLanguage() != null) {
+            snippet.put("defaultAudioLanguage", options.defaultAudioLanguage());
         }
+        if (!options.tags().isEmpty()) {
+            ArrayNode tagArray = snippet.putArray("tags");
+            options.tags().forEach(tagArray::add);
+        }
+
+        ObjectNode status = JSON.createObjectNode()
+                .put("privacyStatus", options.privacy().toLowerCase(Locale.ROOT))
+                .put("selfDeclaredMadeForKids", options.selfDeclaredMadeForKids());
+        putIfNotNull(status, "publishAt", options.publishAt());
+        putIfNotNull(status, "containsSyntheticMedia", options.containsSyntheticMedia());
+        putIfNotNull(status, "license", options.license());
+        putIfNotNull(status, "embeddable", options.embeddable());
+        putIfNotNull(status, "publicStatsViewable", options.publicStatsViewable());
+
+        List<String> parts = new ArrayList<>(List.of("snippet", "status"));
         ObjectNode metadata = JSON.createObjectNode();
         metadata.set("snippet", snippet);
-        metadata.set("status", JSON.createObjectNode().put("privacyStatus", privacy.toLowerCase(Locale.ROOT)));
+        metadata.set("status", status);
 
-        long contentLength = Files.size(file);
-        String contentType = Files.probeContentType(file);
+        if (options.recordingDate() != null) {
+            metadata.set("recordingDetails", JSON.createObjectNode()
+                    .put("recordingDate", options.recordingDate()));
+            parts.add("recordingDetails");
+        }
+        metadata.set("paidProductPlacementDetails", JSON.createObjectNode()
+                .put("hasPaidProductPlacement", options.hasPaidProductPlacement()));
+        parts.add("paidProductPlacementDetails");
+
+        if (options.localizations() != null) {
+            metadata.set("localizations", options.localizations());
+            parts.add("localizations");
+        }
+
+        long contentLength = Files.size(options.file());
+        String contentType = Files.probeContentType(options.file());
         if (contentType == null || !contentType.startsWith("video/")) {
             contentType = "application/octet-stream";
         }
-        URI initiationUri = URI.create(apiBase.getScheme() + "://" + apiBase.getAuthority()
-                + "/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status&notifySubscribers="
-                + notifySubscribers);
+        URI initiationUri = URI.create(uploadBase()
+                + "/upload/youtube/v3/videos?uploadType=resumable&part=" + String.join(",", parts)
+                + "&notifySubscribers=" + options.notifySubscribers());
+        JsonNode uploaded = resumableUpload(initiationUri, metadata, options.file(), contentType, contentLength);
+        String id = uploaded.path("id").asText("");
+        if (id.isBlank()) {
+            throw new IOException("YouTube accepted the upload but returned no video ID.");
+        }
+        return new Video("", "", id, uploaded.path("snippet").path("title").asText(options.title()));
+    }
+
+    Video updateVideo(String videoId, VideoUpdateOptions options) throws IOException, InterruptedException {
+        boolean updateSnippet = options.title() != null
+                || options.description() != null
+                || options.categoryId() != null
+                || options.defaultLanguage() != null
+                || options.defaultAudioLanguage() != null
+                || options.tags() != null
+                || options.clearTags();
+        boolean updateStatus = options.privacy() != null
+                || options.publishAt() != null
+                || options.selfDeclaredMadeForKids() != null
+                || options.containsSyntheticMedia() != null
+                || options.license() != null
+                || options.embeddable() != null
+                || options.publicStatsViewable() != null;
+        boolean updateRecordingDetails = options.recordingDate() != null;
+        boolean updatePaidPlacement = options.hasPaidProductPlacement() != null;
+        boolean updateLocalizations = options.localizations() != null;
+
+        List<String> fetchParts = new ArrayList<>();
+        if (updateSnippet) {
+            fetchParts.add("snippet");
+        }
+        if (updateStatus) {
+            fetchParts.add("status");
+        }
+        List<String> putParts = new ArrayList<>(fetchParts);
+        if (updateRecordingDetails) {
+            putParts.add("recordingDetails");
+        }
+        if (updatePaidPlacement) {
+            putParts.add("paidProductPlacementDetails");
+        }
+        if (updateLocalizations) {
+            putParts.add("localizations");
+        }
+
+        JsonNode currentVideo = JSON.createObjectNode();
+        if (!fetchParts.isEmpty()) {
+            JsonNode existing = get(apiBase + "/videos?part=" + String.join(",", fetchParts)
+                    + "&id=" + encode(videoId));
+            currentVideo = existing.path("items").path(0);
+            if (currentVideo.isMissingNode()) {
+                throw new IOException("Video not found or not accessible: " + videoId);
+            }
+        }
+
+        ObjectNode update = JSON.createObjectNode().put("id", videoId);
+        if (updateSnippet) {
+            JsonNode currentSnippet = currentVideo.path("snippet");
+            String currentTitle = currentSnippet.path("title").asText("");
+            String currentCategory = currentSnippet.path("categoryId").asText("");
+            if (currentTitle.isBlank() || currentCategory.isBlank()) {
+                throw new IOException("YouTube did not return the existing title and category for video "
+                        + videoId + "; refusing to overwrite its snippet.");
+            }
+            ObjectNode snippet = JSON.createObjectNode()
+                    .put("title", options.title() == null ? currentTitle : options.title())
+                    .put("categoryId", options.categoryId() == null ? currentCategory : options.categoryId())
+                    .put("description", options.description() == null
+                            ? currentSnippet.path("description").asText("") : options.description());
+            JsonNode currentTags = currentSnippet.path("tags");
+            if (options.tags() != null) {
+                ArrayNode tagArray = snippet.putArray("tags");
+                options.tags().forEach(tagArray::add);
+            } else if (options.clearTags()) {
+                snippet.putArray("tags");
+            } else if (currentTags.isArray()) {
+                snippet.set("tags", currentTags.deepCopy());
+            }
+            if (options.defaultLanguage() != null) {
+                snippet.put("defaultLanguage", options.defaultLanguage());
+            } else {
+                copyIfPresent(currentSnippet, snippet, "defaultLanguage");
+            }
+            if (options.defaultAudioLanguage() != null) {
+                snippet.put("defaultAudioLanguage", options.defaultAudioLanguage());
+            } else {
+                copyIfPresent(currentSnippet, snippet, "defaultAudioLanguage");
+            }
+            update.set("snippet", snippet);
+        }
+        if (updateStatus) {
+            JsonNode currentStatus = currentVideo.path("status");
+            if (!currentStatus.isObject() || currentStatus.path("privacyStatus").isMissingNode()) {
+                throw new IOException("YouTube did not return the existing video status; refusing to overwrite it.");
+            }
+            ObjectNode status = JSON.createObjectNode()
+                    .put("privacyStatus", options.privacy() == null
+                            ? currentStatus.path("privacyStatus").asText()
+                            : options.privacy().toLowerCase(Locale.ROOT));
+            for (String field : List.of("publishAt", "license", "embeddable", "publicStatsViewable",
+                    "selfDeclaredMadeForKids", "containsSyntheticMedia")) {
+                copyIfPresent(currentStatus, status, field);
+            }
+            putIfNotNull(status, "publishAt", options.publishAt());
+            putIfNotNull(status, "license", options.license());
+            putIfNotNull(status, "embeddable", options.embeddable());
+            putIfNotNull(status, "publicStatsViewable", options.publicStatsViewable());
+            putIfNotNull(status, "selfDeclaredMadeForKids", options.selfDeclaredMadeForKids());
+            putIfNotNull(status, "containsSyntheticMedia", options.containsSyntheticMedia());
+            update.set("status", status);
+        }
+        if (updateRecordingDetails) {
+            update.set("recordingDetails", JSON.createObjectNode()
+                    .put("recordingDate", options.recordingDate()));
+        }
+        if (updatePaidPlacement) {
+            update.set("paidProductPlacementDetails", JSON.createObjectNode()
+                    .put("hasPaidProductPlacement", options.hasPaidProductPlacement()));
+        }
+        if (updateLocalizations) {
+            update.set("localizations", options.localizations());
+        }
+
+        JsonNode updated = sendJson("PUT", apiBase + "/videos?part=" + String.join(",", putParts), update);
+        return new Video("", "", videoId, updated.path("snippet").path("title").asText(
+                options.title() == null ? currentVideo.path("snippet").path("title").asText("") : options.title()));
+    }
+
+    void setThumbnail(String videoId, Path thumbnailFile) throws IOException, InterruptedException {
+        String contentType = Files.probeContentType(thumbnailFile);
+        if (!"image/jpeg".equals(contentType) && !"image/png".equals(contentType)) {
+            contentType = "application/octet-stream";
+        }
+        URI uri = URI.create(uploadBase() + "/upload/youtube/v3/thumbnails/set?videoId=" + encode(videoId));
+        HttpRequest request = HttpRequest.newBuilder(uri)
+                .timeout(Duration.ofMinutes(2))
+                .header("Authorization", "Bearer " + accessToken())
+                .header("Content-Type", contentType)
+                .POST(HttpRequest.BodyPublishers.ofFile(thumbnailFile))
+                .build();
+        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw apiError(response.statusCode(), response.body());
+        }
+    }
+
+    void addVideoToPlaylist(String playlistId, String videoId) throws IOException, InterruptedException {
+        ObjectNode body = JSON.createObjectNode();
+        ObjectNode snippet = body.putObject("snippet");
+        snippet.put("playlistId", playlistId);
+        snippet.putObject("resourceId")
+                .put("kind", "youtube#video")
+                .put("videoId", videoId);
+        sendJson("POST", apiBase + "/playlistItems?part=snippet", body);
+    }
+
+    void uploadCaption(String videoId, Path captionFile, String language, String name)
+            throws IOException, InterruptedException {
+        ObjectNode snippet = JSON.createObjectNode()
+                .put("videoId", videoId)
+                .put("language", language)
+                .put("name", name == null ? "" : name);
+        ObjectNode metadata = JSON.createObjectNode();
+        metadata.set("snippet", snippet);
+
+        long contentLength = Files.size(captionFile);
+        URI initiationUri = URI.create(uploadBase()
+                + "/upload/youtube/v3/captions?uploadType=resumable&part=snippet");
+        resumableUpload(initiationUri, metadata, captionFile, "application/octet-stream", contentLength);
+    }
+
+    private JsonNode resumableUpload(
+            URI initiationUri, ObjectNode metadata, Path file, String contentType, long contentLength)
+            throws IOException, InterruptedException {
         HttpRequest initiation = HttpRequest.newBuilder(initiationUri)
                 .timeout(Duration.ofSeconds(30))
                 .header("Authorization", "Bearer " + accessToken())
@@ -143,74 +364,11 @@ final class YouTubeApi {
         if (uploadResponse.statusCode() < 200 || uploadResponse.statusCode() >= 300) {
             throw apiError(uploadResponse.statusCode(), uploadResponse.body());
         }
-        JsonNode uploaded = parseJson(uploadResponse.body(), uploadResponse.statusCode());
-        String id = uploaded.path("id").asText("");
-        if (id.isBlank()) {
-            throw new IOException("YouTube accepted the upload but returned no video ID.");
-        }
-        return new Video("", "", id, uploaded.path("snippet").path("title").asText(title));
+        return parseJson(uploadResponse.body(), uploadResponse.statusCode());
     }
 
-    Video updateVideo(
-            String videoId,
-            String title,
-            String description,
-            List<String> tags,
-            boolean clearTags,
-            String privacy) throws IOException, InterruptedException {
-        boolean updateSnippet = title != null || description != null || tags != null || clearTags;
-        boolean updateStatus = privacy != null;
-        String part = updateSnippet && updateStatus ? "snippet,status" : updateSnippet ? "snippet" : "status";
-        JsonNode existing = get(apiBase + "/videos?part=" + part + "&id=" + encode(videoId));
-        JsonNode currentVideo = existing.path("items").path(0);
-        if (currentVideo.isMissingNode()) {
-            throw new IOException("Video not found or not accessible: " + videoId);
-        }
-
-        ObjectNode update = JSON.createObjectNode().put("id", videoId);
-        if (updateSnippet) {
-            JsonNode currentSnippet = currentVideo.path("snippet");
-            String currentTitle = currentSnippet.path("title").asText("");
-            String currentCategory = currentSnippet.path("categoryId").asText("");
-            if (currentTitle.isBlank() || currentCategory.isBlank()) {
-                throw new IOException("YouTube did not return the existing title and category for video "
-                        + videoId + "; refusing to overwrite its snippet.");
-            }
-            ObjectNode snippet = JSON.createObjectNode()
-                    .put("title", title == null ? currentTitle : title)
-                    .put("categoryId", currentCategory)
-                    .put("description", description == null
-                            ? currentSnippet.path("description").asText("") : description);
-            JsonNode currentTags = currentSnippet.path("tags");
-            if (tags != null) {
-                ArrayNode tagArray = snippet.putArray("tags");
-                tags.forEach(tagArray::add);
-            } else if (clearTags) {
-                snippet.putArray("tags");
-            } else if (currentTags.isArray()) {
-                snippet.set("tags", currentTags.deepCopy());
-            }
-            copyIfPresent(currentSnippet, snippet, "defaultLanguage");
-            copyIfPresent(currentSnippet, snippet, "defaultAudioLanguage");
-            update.set("snippet", snippet);
-        }
-        if (updateStatus) {
-            JsonNode currentStatus = currentVideo.path("status");
-            if (!currentStatus.isObject() || currentStatus.path("privacyStatus").isMissingNode()) {
-                throw new IOException("YouTube did not return the existing video status; refusing to overwrite it.");
-            }
-            ObjectNode status = JSON.createObjectNode()
-                    .put("privacyStatus", privacy.toLowerCase(Locale.ROOT));
-            for (String field : List.of("license", "embeddable", "publicStatsViewable",
-                    "selfDeclaredMadeForKids", "containsSyntheticMedia")) {
-                copyIfPresent(currentStatus, status, field);
-            }
-            update.set("status", status);
-        }
-
-        JsonNode updated = sendJson("PUT", apiBase + "/videos?part=" + part, update);
-        return new Video("", "", videoId, updated.path("snippet").path("title").asText(
-                title == null ? currentVideo.path("snippet").path("title").asText("") : title));
+    private String uploadBase() {
+        return apiBase.getScheme() + "://" + apiBase.getAuthority();
     }
 
     void deleteVideo(String videoId) throws IOException, InterruptedException {
@@ -290,6 +448,26 @@ final class YouTubeApi {
         return new IOException("YouTube API error (HTTP " + statusCode + "): " + message);
     }
 
+    static JsonNode readLocalizationsFile(Path path) throws IOException {
+        JsonNode node = JSON.readTree(Files.readString(path, StandardCharsets.UTF_8));
+        if (node == null || !node.isObject()) {
+            throw new IllegalArgumentException("--localizations file must contain a JSON object.");
+        }
+        return node;
+    }
+
+    private static void putIfNotNull(ObjectNode target, String field, String value) {
+        if (value != null) {
+            target.put(field, value);
+        }
+    }
+
+    private static void putIfNotNull(ObjectNode target, String field, Boolean value) {
+        if (value != null) {
+            target.put(field, value);
+        }
+    }
+
     private static void copyIfPresent(JsonNode source, ObjectNode destination, String field) {
         JsonNode value = source.get(field);
         if (value != null && !value.isNull()) {
@@ -306,5 +484,68 @@ final class YouTubeApi {
     }
 
     record Video(String channelTitle, String publishedAt, String id, String title) {
+    }
+
+    record Playlist(String id, int itemCount, String title) {
+    }
+
+    record VideoUploadOptions(
+            Path file,
+            String title,
+            String description,
+            String categoryId,
+            String defaultLanguage,
+            String defaultAudioLanguage,
+            String privacy,
+            String publishAt,
+            boolean selfDeclaredMadeForKids,
+            Boolean containsSyntheticMedia,
+            String license,
+            Boolean embeddable,
+            Boolean publicStatsViewable,
+            String recordingDate,
+            boolean hasPaidProductPlacement,
+            JsonNode localizations,
+            List<String> tags,
+            boolean notifySubscribers) {
+    }
+
+    record VideoUpdateOptions(
+            String title,
+            String description,
+            String categoryId,
+            String defaultLanguage,
+            String defaultAudioLanguage,
+            List<String> tags,
+            boolean clearTags,
+            String privacy,
+            String publishAt,
+            Boolean selfDeclaredMadeForKids,
+            Boolean containsSyntheticMedia,
+            String license,
+            Boolean embeddable,
+            Boolean publicStatsViewable,
+            String recordingDate,
+            Boolean hasPaidProductPlacement,
+            JsonNode localizations) {
+        boolean hasVideoResourceUpdates() {
+            return title != null
+                    || description != null
+                    || categoryId != null
+                    || defaultLanguage != null
+                    || defaultAudioLanguage != null
+                    || tags != null
+                    || clearTags
+                    || privacy != null
+                    || publishAt != null
+                    || selfDeclaredMadeForKids != null
+                    || containsSyntheticMedia != null
+                    || license != null
+                    || embeddable != null
+                    || publicStatsViewable != null
+                    || recordingDate != null
+                    || hasPaidProductPlacement != null
+                    || localizations != null;
+        }
     }
 }
