@@ -13,11 +13,29 @@ Requires JDK 25 to build and run from source:
 
 On Windows, use `gradlew.bat` instead of `./gradlew`.
 
-### List your uploaded videos
+### Setup and authorization
 
-1. In [Google Cloud Console](https://console.cloud.google.com/), create a project,
-   enable the YouTube Data API v3, and create an OAuth client ID for a **Desktop app**.
-2. Download the OAuth client JSON, then authorize yts:
+Each user creates their own Google Cloud project so they get their own YouTube
+Data API quota (`10,000` units/day by default; a video upload costs `1,600`
+units). You do not need to publish or verify the app for personal use.
+
+1. **Create a Google Cloud project**
+   - Go to [Google Cloud Console](https://console.cloud.google.com/).
+   - Create a new project (or select an existing one).
+2. **Enable the YouTube Data API v3**
+   - Open **APIs & Services → Library**.
+   - Search for **YouTube Data API v3** and click **Enable**.
+3. **Configure the OAuth consent screen**
+   - Open **Google Auth Platform** (or **APIs & Services → OAuth consent screen**).
+   - If prompted, click **Get started**, enter an app name and your email, and
+     choose **External** as the audience (keep it in **Testing** mode).
+   - Under **Audience** / **Test users**, click **Add users** and add the
+     Google account email you will sign in with.
+4. **Create a Desktop app OAuth client ID**
+   - Open **Clients** (or **APIs & Services → Credentials → Create Credentials → OAuth client ID**).
+   - Select **Desktop app** as the application type and give it a name.
+   - Click **Create**, then click **Download JSON** to save `client_secret.json`.
+5. **Authorize yts**
 
    ```shell
    yts auth login --client-secrets path/to/client_secret.json
@@ -26,24 +44,30 @@ On Windows, use `gradlew.bat` instead of `./gradlew`.
    When running from source, use
    `./gradlew run --args="auth login --client-secrets path/to/client_secret.json"`
    (or `gradlew.bat` on Windows).
-3. List the latest uploads:
+
+   > Your browser will show an "unverified app" warning because the project is in
+   > Testing mode — click **Continue** (or **Advanced → Go to ...**).
+
+6. **Verify it works**
 
    ```shell
    yts videos list
    yts videos list --limit 50
+   yts playlists list
    ```
 
-The login opens Google authorization in your browser and requests the
-`youtube` scope, which allows yts to view and manage videos on your account,
-including uploading, editing, and deleting them. Re-run `yts auth login` to
-grant the updated access if you previously authorized with the read-only scope.
-OAuth client configuration and refresh tokens are
-stored in your OS user configuration directory (`%APPDATA%\yts` on Windows,
-`~/.config/yts` on Linux, and `~/Library/Application Support/yts` on macOS).
-Token files are owner-readable/writable on POSIX systems and stored under your
-user profile on Windows. Remove the saved authorization with `yts auth logout`.
-The Google OAuth consent screen may need to be configured and your account added
-as a test user while the Google Cloud project is in testing mode.
+**Notes on authorization and tokens:**
+- `yts` requests the `youtube` scope, which lets it view and manage videos and
+  playlists on your account (including uploading, editing, and deleting). Re-run
+  `yts auth login` if you previously authorized with a read-only scope.
+- While your Google Cloud project stays in **Testing** mode, Google expires
+  refresh tokens after **7 days** — simply re-run `yts auth login` when that
+  happens.
+- OAuth client configuration and refresh tokens are stored in your OS user
+  configuration directory (`%APPDATA%\yts` on Windows, `~/.config/yts` on
+  Linux, and `~/Library/Application Support/yts` on macOS). Token files are
+  owner-readable/writable on POSIX systems.
+- Remove the saved authorization anytime with `yts auth logout`.
 
 ### Upload, update, and delete videos
 
