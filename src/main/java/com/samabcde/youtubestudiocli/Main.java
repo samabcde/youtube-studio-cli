@@ -18,9 +18,16 @@ import picocli.CommandLine.Parameters;
         name = "yts",
         description = "Manage your YouTube Studio content.",
         mixinStandardHelpOptions = true,
-        version = "yts 1.0.0",
+        versionProvider = Main.VersionProvider.class,
         subcommands = {Main.AuthCommand.class, Main.VideosCommand.class, Main.PlaylistsCommand.class})
 public class Main implements Runnable {
+    static class VersionProvider implements CommandLine.IVersionProvider {
+        @Override
+        public String[] getVersion() {
+            String version = Main.class.getPackage().getImplementationVersion();
+            return new String[] {"yts " + (version == null || version.isBlank() ? "dev" : version)};
+        }
+    }
     public static void main(String[] args) {
         CommandLine commandLine = new CommandLine(new Main());
         commandLine.setExecutionExceptionHandler((exception, command, parseResult) -> {

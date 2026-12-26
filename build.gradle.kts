@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "com.samabcde"
-version = "1.0.0"
+version = providers.gradleProperty("appVersion").getOrElse("1.0.0")
 
 repositories {
     mavenCentral()
@@ -28,6 +28,12 @@ java {
 application {
     applicationName = "yts"
     mainClass.set("com.samabcde.youtubestudiocli.Main")
+}
+
+tasks.jar {
+    manifest {
+        attributes("Implementation-Version" to project.version.toString())
+    }
 }
 
 tasks.test {
